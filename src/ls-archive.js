@@ -162,13 +162,13 @@ function listGzip(archivePath, options, callback) {
 }
 
 function openBzip(archivePath) {
-  const { Readable } = require("node:stream");
+  const { PassThrough, pipeline } = require("node:stream");
   const decode = require("@ckirby/unbzip2-multistream");
   const input = fs.createReadStream(archivePath);
-  const output = Readable.from(decode(input), { objectMode: false });
-  input.once("error", (error) => output.destroy(error));
+  const output = new PassThrough();
+  // Closing the destination must also release a pending read in the decoder.
   output.once("close", () => input.destroy());
-  return output;
+  return pipeline(input, decode, output, () => {});
 }
 
 function listBzip(archivePath, options, callback) {
