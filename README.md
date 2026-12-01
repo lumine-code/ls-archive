@@ -10,7 +10,7 @@ Fork of [pulsar-edit/node-ls-archive](https://github.com/pulsar-edit/node-ls-arc
 - **List entries**: returns a flat list or a nested tree of the files and folders inside an archive.
 - **Read files**: extracts the contents of a single entry inside an archive as a buffer.
 - **Decompress streams**: reads whole gzip and bzip2 payloads directly.
-- **Small footprint**: pure JavaScript on top of `tar`, `yauzl`, and `unbzip2-stream`, with no native build step.
+- **Small footprint**: pure JavaScript on top of `tar`, `yauzl`, and `@ckirby/unbzip2-multistream`, with no native build step.
 
 ## Installation
 

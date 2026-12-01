@@ -177,6 +177,20 @@ describe("bzipped tar files", () => {
   });
 
   describe(".readBzip()", () => {
+    it("closes the archive input when the decoded stream is destroyed", (done) => {
+      const fs = require("node:fs");
+      const { PassThrough } = require("node:stream");
+      const input = new PassThrough();
+      spyOn(fs, "createReadStream").and.returnValue(input);
+
+      const output = archive.readBzip(path.join(fixturesRoot, "file.txt.bz2"), done.fail);
+      output.once("close", () => {
+        expect(input.destroyed).toBeTrue();
+        done();
+      });
+      output.destroy();
+    });
+
     it("calls back with the string contents of the archive", (done) => {
       archive.readBzip(path.join(fixturesRoot, "file.txt.bz2"), (error, contents) => {
         expect(contents.toString()).toBe("hello\n");

@@ -161,13 +161,18 @@ function listGzip(archivePath, options, callback) {
   return listTarStream(gzipStream, options, callback);
 }
 
+function openBzip(archivePath) {
+  const { Readable } = require("node:stream");
+  const decode = require("@ckirby/unbzip2-multistream");
+  const input = fs.createReadStream(archivePath);
+  const output = Readable.from(decode(input), { objectMode: false });
+  input.once("error", (error) => output.destroy(error));
+  output.once("close", () => input.destroy());
+  return output;
+}
+
 function listBzip(archivePath, options, callback) {
-  const bzip = require("unbzip2-stream");
-
-  let fileStream = fs.createReadStream(archivePath);
-  fileStream.on("error", callback);
-
-  let bzipStream = fileStream.pipe(bzip());
+  const bzipStream = openBzip(archivePath);
   bzipStream.on("error", callback);
 
   return listTarStream(bzipStream, options, callback);
@@ -248,9 +253,7 @@ function readFileFromGzip(archivePath, filePath, callback) {
 }
 
 function readFileFromBzip(archivePath, filePath, callback) {
-  let fileStream = fs.createReadStream(archivePath);
-  fileStream.on("error", callback);
-  let bzipStream = fileStream.pipe(require("unbzip2-stream")());
+  const bzipStream = openBzip(archivePath);
   bzipStream.on("error", callback);
   bzipStream.on("end", function () {
     return callback(`${filePath} does not exist in the archive: ${archivePath}`);
@@ -385,10 +388,7 @@ module.exports = {
   },
   readBzip: function (bzipArchivePath, callback) {
     callback = wrapCallback(callback);
-    const bzip = require("unbzip2-stream");
-    let fileStream = fs.createReadStream(bzipArchivePath);
-    fileStream.on("error", callback);
-    let bzipStream = fileStream.pipe(bzip());
+    const bzipStream = openBzip(bzipArchivePath);
     bzipStream.on("error", callback);
     let chunks = [];
     bzipStream.on("data", function (chunk) {
