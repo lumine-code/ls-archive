@@ -151,59 +151,46 @@ function listZip(archivePath, options, callback) {
 }
 
 function listGzip(archivePath, options, callback) {
-  const zlib = require("zlib");
-  let fileStream = fs.createReadStream(archivePath);
-  fileStream.on("error", callback);
+  return listTarStream(openGzip(archivePath), options, callback);
+}
 
-  let gzipStream = fileStream.pipe(zlib.createGunzip());
-  gzipStream.on("error", callback);
-
-  return listTarStream(gzipStream, options, callback);
+function openGzip(archivePath) {
+  return openCompressedTar(archivePath, require("node:zlib").createGunzip());
 }
 
 function openBzip(archivePath) {
+  return openCompressedTar(archivePath, require("@ckirby/unbzip2-multistream"));
+}
+
+function openCompressedTar(archivePath, decoder) {
   const { PassThrough, pipeline } = require("node:stream");
-  const decode = require("@ckirby/unbzip2-multistream");
   const input = fs.createReadStream(archivePath);
   const output = new PassThrough();
   // Closing the destination must also release a pending read in the decoder.
   output.once("close", () => input.destroy());
-  return pipeline(input, decode, output, () => {});
+  return pipeline(input, decoder, output, () => {});
 }
 
 function listBzip(archivePath, options, callback) {
-  const bzipStream = openBzip(archivePath);
-  bzipStream.on("error", callback);
-
-  return listTarStream(bzipStream, options, callback);
+  return listTarStream(openBzip(archivePath), options, callback);
 }
 
 function listTar(archivePath, options, callback) {
-  let fileStream = fs.createReadStream(archivePath);
-  fileStream.on("error", callback);
-  return listTarStream(fileStream, options, callback);
+  return listTarStream(fs.createReadStream(archivePath), options, callback);
 }
 
 function listTarStream(inputStream, options, callback) {
-  let entries = [];
-  let tarStream = inputStream.pipe(require("tar").t({ strict: true }));
-  tarStream.on("error", callback);
-  tarStream.on("entry", function (entry) {
-    let entryPath;
-    if (entry.path.slice(-1) === "/") {
-      entryPath = entry.path.slice(0, -1);
-    } else {
-      entryPath = entry.path;
-    }
-    entryPath = entryPath.replace(/\//g, path.sep);
-    return entries.push(new ArchiveEntry(entryPath, entry.type));
-  });
-  return tarStream.on("end", function () {
-    if (options.tree) {
-      entries = convertToTree(entries);
-    }
-    return callback(null, entries);
-  });
+  const entries = [];
+  return require("tar")
+    .list({
+      input: inputStream,
+      strict: true,
+      onEntry(entry) {
+        const entryPath = entry.path.replace(/\/$/, "").replace(/\//g, path.sep);
+        entries.push(new ArchiveEntry(entryPath, entry.type));
+      },
+    })
+    .then(() => callback(null, options.tree ? convertToTree(entries) : entries), callback);
 }
 
 function readFileFromZip(archivePath, filePath, callback) {
@@ -242,49 +229,33 @@ function readFileFromZip(archivePath, filePath, callback) {
 }
 
 function readFileFromGzip(archivePath, filePath, callback) {
-  let fileStream = fs.createReadStream(archivePath);
-  fileStream.on("error", callback);
-  let gzipStream = fileStream.pipe(require("zlib").createGunzip());
-  gzipStream.on("error", callback);
-  gzipStream.on("end", function () {
-    return callback(`${filePath} does not exist in the archive: ${archivePath}`);
-  });
-  return readFileFromTarStream(gzipStream, archivePath, filePath, callback);
+  return readFileFromTarStream(openGzip(archivePath), archivePath, filePath, callback);
 }
 
 function readFileFromBzip(archivePath, filePath, callback) {
-  const bzipStream = openBzip(archivePath);
-  bzipStream.on("error", callback);
-  bzipStream.on("end", function () {
-    return callback(`${filePath} does not exist in the archive: ${archivePath}`);
-  });
-  return readFileFromTarStream(bzipStream, archivePath, filePath, callback);
+  return readFileFromTarStream(openBzip(archivePath), archivePath, filePath, callback);
 }
 
 function readFileFromTar(archivePath, filePath, callback) {
-  let fileStream = fs.createReadStream(archivePath);
-  fileStream.on("error", callback);
-  fileStream.on("end", function () {
-    return callback(`${filePath} does not exist in the archive: ${archivePath}`);
-  });
-  return readFileFromTarStream(fileStream, archivePath, filePath, callback);
+  return readFileFromTarStream(fs.createReadStream(archivePath), archivePath, filePath, callback);
 }
 
-function readFileFromTarStream(inputStream, archivePath, filePath, callback) {
-  const tar = require("tar");
-  let tarStream = inputStream.pipe(tar.t({ strict: true }));
-  tarStream.on("error", callback);
-
-  return tarStream.on("entry", function (entry) {
-    if (filePath !== entry.path.replace(/\//g, path.sep)) {
-      return;
+async function readFileFromTarStream(inputStream, archivePath, filePath, callback) {
+  const { entries } = require("tar");
+  let contents;
+  let error;
+  try {
+    for await (const entry of entries(inputStream, { strict: true })) {
+      if (filePath !== entry.path.replace(/\//g, path.sep)) continue;
+      if (entry.type === "File") contents = Buffer.from(await entry.bytes());
+      else error = `${filePath} is not a normal file in the archive: ${archivePath}`;
+      break;
     }
-    if (entry.type === "File") {
-      return readEntry(entry, callback);
-    } else {
-      return callback(`${filePath} is not a normal file in the archive: ${archivePath}`);
-    }
-  });
+  } catch (parseError) {
+    error = parseError;
+  }
+  if (contents) return callback(null, contents);
+  return callback(error ?? `${filePath} does not exist in the archive: ${archivePath}`);
 }
 
 function readEntry(entry, callback) {
