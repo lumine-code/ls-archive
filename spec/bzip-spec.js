@@ -133,6 +133,30 @@ describe("bzipped tar files", () => {
           },
         );
       });
+
+      it("returns the selected file and closes Bzip2 input before end of file", async () => {
+        const fs = require("node:fs");
+        const { PassThrough } = require("node:stream");
+        const { once } = require("node:events");
+        const archivePath = path.join(fixturesRoot, "one-file.tar.bz2");
+        const bytes = fs.readFileSync(archivePath);
+        const input = new PassThrough();
+        const closed = once(input, "close");
+        spyOn(fs, "createReadStream").and.returnValue(input);
+        const callback = jasmine.createSpy("readFile callback");
+        const result = new Promise((resolve) => {
+          callback.and.callFake((...args) => resolve(args));
+          expect(archive.readFile(archivePath, "file.txt", callback)).toBeUndefined();
+        });
+
+        // The decoder waits for 256 KiB of input before starting an open stream.
+        input.write(Buffer.concat(Array(Math.ceil((256 * 1024) / bytes.length)).fill(bytes)));
+        const [error, contents] = await result;
+        await closed;
+        expect(error).toBeNull();
+        expect(contents).toEqual(Buffer.from("hello\n"));
+        expect(callback).toHaveBeenCalledTimes(1);
+      });
     });
 
     describe("when the path does not exist in the archive", () => {

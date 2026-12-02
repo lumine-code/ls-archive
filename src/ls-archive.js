@@ -179,18 +179,31 @@ function listTar(archivePath, options, callback) {
   return listTarStream(fs.createReadStream(archivePath), options, callback);
 }
 
-function listTarStream(inputStream, options, callback) {
+async function* readTarEntries(input) {
+  const { entries } = require("tar");
+  const { finished } = require("node:stream/promises");
+  try {
+    yield* entries(input.iterator({ destroyOnReturn: false }), { strict: true });
+    // The tar end marker can arrive before the decoder validates its trailer.
+    const complete = finished(input, { cleanup: true });
+    input.resume();
+    await complete;
+  } finally {
+    input.destroy();
+  }
+}
+
+async function listTarStream(inputStream, options, callback) {
   const entries = [];
-  return require("tar")
-    .list({
-      input: inputStream,
-      strict: true,
-      onEntry(entry) {
-        const entryPath = entry.path.replace(/\/$/, "").replace(/\//g, path.sep);
-        entries.push(new ArchiveEntry(entryPath, entry.type));
-      },
-    })
-    .then(() => callback(null, options.tree ? convertToTree(entries) : entries), callback);
+  try {
+    for await (const entry of readTarEntries(inputStream)) {
+      const entryPath = entry.path.replace(/\/$/, "").replace(/\//g, path.sep);
+      entries.push(new ArchiveEntry(entryPath, entry.type));
+    }
+  } catch (error) {
+    return callback(error);
+  }
+  return callback(null, options.tree ? convertToTree(entries) : entries);
 }
 
 function readFileFromZip(archivePath, filePath, callback) {
@@ -241,11 +254,10 @@ function readFileFromTar(archivePath, filePath, callback) {
 }
 
 async function readFileFromTarStream(inputStream, archivePath, filePath, callback) {
-  const { entries } = require("tar");
   let contents;
   let error;
   try {
-    for await (const entry of entries(inputStream, { strict: true })) {
+    for await (const entry of readTarEntries(inputStream)) {
       if (filePath !== entry.path.replace(/\//g, path.sep)) continue;
       if (entry.type === "File") contents = Buffer.from(await entry.bytes());
       else error = `${filePath} is not a normal file in the archive: ${archivePath}`;

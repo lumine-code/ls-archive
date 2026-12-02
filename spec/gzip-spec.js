@@ -143,6 +143,38 @@ describe("gzipped tar files", () => {
     });
   });
 
+  for (const [operation, read] of [
+    ["list", (file, callback) => archive.list(file, callback)],
+    ["readFile", (file, callback) => archive.readFile(file, "missing.txt", callback)],
+  ]) {
+    it(`reports a corrupt gzip trailer in ${operation} after the tar end marker`, async () => {
+      const fs = require("node:fs");
+      const stream = require("node:stream");
+      const { once } = require("node:events");
+      const { setImmediate } = require("node:timers/promises");
+      const archivePath = path.join(fixturesRoot, "one-file.tar.gz");
+      const bytes = fs.readFileSync(archivePath);
+      const trailer = Buffer.from(bytes.subarray(-8));
+      trailer[0] ^= 0x80;
+
+      const input = new stream.PassThrough();
+      const output = new stream.PassThrough();
+      spyOn(fs, "createReadStream").and.returnValue(input);
+      spyOn(stream, "PassThrough").and.returnValue(output);
+      const decoded = once(output, "data");
+      const result = new Promise((resolve) => read(archivePath, resolve));
+
+      input.write(bytes.subarray(0, -8));
+      await decoded;
+      await setImmediate();
+      input.end(trailer);
+
+      const error = await result;
+      expect(error instanceof Error).toBe(true);
+      expect(error?.code).toBe("Z_DATA_ERROR");
+    });
+  }
+
   describe(".readGzip()", () => {
     it("calls back with the string contents of the archive", (done) => {
       archive.readGzip(path.join(fixturesRoot, "file.txt.gz"), (error, contents) => {
