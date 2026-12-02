@@ -1,3 +1,5 @@
+const assert = require("node:assert/strict");
+const { afterEach, beforeEach, describe, it } = require("node:test");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -30,17 +32,18 @@ describe("Archive extension dispatch keeps real path casing", () => {
       const source = path.join(__dirname, "fixtures", fixture);
       const baseline = await call(archive.list, source);
       const fileEntry = baseline.find((entry) => entry.isFile());
-      expect(fileEntry).toBeDefined();
+      assert.notEqual(fileEntry, undefined);
       const expected = await call(archive.readFile, source, fileEntry.getPath());
       const target = path.join(directory, `MiXeD${extension}`);
       files.push(target);
       fs.copyFileSync(source, target);
-      expect(archive.isPathSupported(target)).toBe(true);
+      assert.equal(archive.isPathSupported(target), true);
       const actual = await call(archive.list, target);
-      expect(actual.map((entry) => entry.getPath())).toEqual(
+      assert.deepEqual(
+        actual.map((entry) => entry.getPath()),
         baseline.map((entry) => entry.getPath()),
       );
-      expect(await call(archive.readFile, target, fileEntry.getPath())).toEqual(expected);
+      assert.deepEqual(await call(archive.readFile, target, fileEntry.getPath()), expected);
     });
   }
 });
