@@ -206,80 +206,73 @@ async function listTarStream(inputStream, options, callback) {
   return callback(null, options.tree ? convertToTree(entries) : entries);
 }
 
-function readFileFromZip(archivePath, filePath, callback) {
-  const yauzl = require("yauzl");
-  return yauzl.open(
-    archivePath,
-    {
-      lazyEntries: true,
-    },
-    function (error, zipFile) {
-      if (error) {
-        return callback(error);
-      }
-      zipFile.readEntry();
-      zipFile.on("error", callback);
-      zipFile.on("end", function () {
-        return callback(`${filePath} does not exist in the archive: ${archivePath}`);
-      });
-      return zipFile.on("entry", function (entry) {
-        if (filePath !== entry.fileName.replace(/\//g, path.sep)) {
-          return zipFile.readEntry();
-        }
-        if (filePath.slice(-1) !== path.sep) {
-          return zipFile.openReadStream(entry, function (error, entryStream) {
-            if (error) {
-              return callback(error);
-            }
-            return readEntry(entryStream, callback);
-          });
-        } else {
-          return callback(`${filePath} is not a normal file in the archive: ${archivePath}`);
-        }
-      });
-    },
-  );
-}
-
-function readFileFromGzip(archivePath, filePath, callback) {
-  return readFileFromTarStream(openGzip(archivePath), archivePath, filePath, callback);
-}
-
-function readFileFromBzip(archivePath, filePath, callback) {
-  return readFileFromTarStream(openBzip(archivePath), archivePath, filePath, callback);
-}
-
-function readFileFromTar(archivePath, filePath, callback) {
-  return readFileFromTarStream(fs.createReadStream(archivePath), archivePath, filePath, callback);
-}
-
-async function readFileFromTarStream(inputStream, archivePath, filePath, callback) {
-  let contents;
-  let error;
+async function* readZipFile(archivePath, filePath, signal) {
+  const { once } = require("node:events");
+  const { addAbortSignal } = require("node:stream");
+  const { openPromise } = require("yauzl");
+  const zipFile = await openPromise(archivePath, { autoClose: false });
+  const closed = once(zipFile, "close");
+  // The iterator can report a ZIP error before we join the close waiter.
+  void closed.catch(() => {});
   try {
-    for await (const entry of readTarEntries(inputStream)) {
-      if (filePath !== entry.path.replace(/\//g, path.sep)) continue;
-      if (entry.type === "File") contents = Buffer.from(await entry.bytes());
-      else error = `${filePath} is not a normal file in the archive: ${archivePath}`;
+    signal?.throwIfAborted();
+    let selected;
+    for await (const entry of zipFile.eachEntry()) {
+      signal?.throwIfAborted();
+      if (filePath !== entry.fileName.replace(/\//g, path.sep)) continue;
+      selected = entry;
       break;
     }
-  } catch (parseError) {
-    error = parseError;
+    signal?.throwIfAborted();
+    if (!selected) return;
+    if (filePath.endsWith(path.sep)) {
+      throw new Error(`${filePath} is not a normal file in the archive: ${archivePath}`);
+    }
+    const stream = await zipFile.openReadStreamPromise(selected);
+    try {
+      if (signal) addAbortSignal(signal, stream);
+      yield stream;
+    } finally {
+      stream.destroy();
+    }
+  } finally {
+    zipFile.close();
+    await closed;
   }
-  if (contents) return callback(null, contents);
-  return callback(error ?? `${filePath} does not exist in the archive: ${archivePath}`);
 }
 
-function readEntry(entry, callback) {
-  let contents = [];
+async function* readTarFile(input, archivePath, filePath, signal) {
+  if (signal) require("node:stream").addAbortSignal(signal, input);
+  for await (const entry of readTarEntries(input)) {
+    signal?.throwIfAborted();
+    if (filePath !== entry.path.replace(/\//g, path.sep)) continue;
+    if (entry.type !== "File") {
+      throw new Error(`${filePath} is not a normal file in the archive: ${archivePath}`);
+    }
+    yield entry.body;
+    return;
+  }
+}
 
-  entry.on("data", function (data) {
-    return contents.push(data);
-  });
-
-  return entry.on("end", function () {
-    return callback(null, Buffer.concat(contents));
-  });
+async function* readFileChunks(archivePath, filePath, signal) {
+  signal?.throwIfAborted();
+  let entries;
+  if (isZipPath(archivePath)) {
+    entries = readZipFile(archivePath, filePath, signal);
+  } else {
+    let input;
+    if (isTarPath(archivePath)) input = fs.createReadStream(archivePath);
+    else if (isGzipPath(archivePath)) input = openGzip(archivePath);
+    else if (isBzipPath(archivePath)) input = openBzip(archivePath);
+    else throw new Error(`'${path.extname(archivePath)}' files are not supported`);
+    entries = readTarFile(input, archivePath, filePath, signal);
+  }
+  for await (const body of entries) {
+    yield* body;
+    return;
+  }
+  signal?.throwIfAborted();
+  throw new Error(`${filePath} does not exist in the archive: ${archivePath}`);
 }
 
 function isTarPath(archivePath) {
@@ -340,18 +333,22 @@ module.exports = {
     return void 0;
   },
   readFile: function (archivePath, filePath, callback) {
-    if (isTarPath(archivePath)) {
-      readFileFromTar(archivePath, filePath, wrapCallback(callback));
-    } else if (isGzipPath(archivePath)) {
-      readFileFromGzip(archivePath, filePath, wrapCallback(callback));
-    } else if (isBzipPath(archivePath)) {
-      readFileFromBzip(archivePath, filePath, wrapCallback(callback));
-    } else if (isZipPath(archivePath)) {
-      readFileFromZip(archivePath, filePath, wrapCallback(callback));
-    } else {
+    if (!module.exports.isPathSupported(archivePath)) {
       callback(new Error(`'${path.extname(archivePath)}' files are not supported`));
+      return;
     }
-    return void 0;
+    const { buffer } = require("node:stream/consumers");
+    const finish = wrapCallback(callback);
+    void buffer(readFileChunks(archivePath, filePath)).then(
+      (contents) => finish(null, contents),
+      finish,
+    );
+  },
+  pipeFile(archivePath, filePath, destination, { signal } = {}) {
+    const { pipeline } = require("node:stream/promises");
+    return pipeline(({ signal }) => readFileChunks(archivePath, filePath, signal), destination, {
+      signal,
+    });
   },
   readGzip: function (gzipArchivePath, callback) {
     callback = wrapCallback(callback);

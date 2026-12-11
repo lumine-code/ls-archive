@@ -9,6 +9,7 @@ Fork of [pulsar-edit/node-ls-archive](https://github.com/pulsar-edit/node-ls-arc
 - **Multiple formats**: reads `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz`, `.tbz2`, and the `.zip` family (`.zip`, `.epub`, `.jar`, `.love`, `.war`, `.egg`, `.whl`, `.xpi`, `.nupkg`).
 - **List entries**: returns a flat list or a nested tree of the files and folders inside an archive.
 - **Read files**: extracts the contents of a single entry inside an archive as a buffer.
+- **Pipe entries**: writes a file entry to a writable stream with backpressure and optional cancellation.
 - **Decompress streams**: reads whole gzip and bzip2 payloads directly.
 - **Small footprint**: pure JavaScript on top of `tar`, `yauzl`, and `@ckirby/unbzip2-multistream`, with no native build step.
 
@@ -64,6 +65,18 @@ Read the contents of the file path in the archive path and invoke the callback w
 `filePath` - The string path inside the archive to read.
 
 `callback` - The function to call after reading completes with an error or the buffer contents.
+
+### archive.pipeFile(archivePath, filePath, destination, [options])
+
+Pipe a single file entry to a Node writable stream with backpressure. The returned promise resolves after the writable finishes or rejects when the archive read or write fails. The caller owns any partial destination output left after a failure.
+
+`archivePath` - The string path to the archive file.
+
+`filePath` - The string path inside the archive to read.
+
+`destination` - The writable stream that receives the entry bytes.
+
+`options` - An optional object with an `AbortSignal` in `signal`. Aborting stops the pipeline.
 
 ### archive.readGzip(gzipArchivePath, callback)
 
